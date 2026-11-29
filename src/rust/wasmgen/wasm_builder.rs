@@ -92,7 +92,14 @@ pub struct WasmBuilder {
     free_locals_i64: Vec<WasmLocalI64>,
     local_count: u8,
     pub arg_local_initial_state: WasmLocal,
+
+    // (offset in instruction_body, 0 = likely false / 1 = likely true) of hinted br_if and if
+    branch_hints: Vec<(u32, u8)>,
 }
+
+/// Write a branch hint section (metadata.code.branch_hint) for the hinted branches. Browsers
+/// without branch hints ignore the custom section.
+pub static mut BRANCH_HINTS: bool = true;
 
 #[derive(Eq, PartialEq)]
 pub struct WasmLocal(u8);
@@ -138,6 +145,8 @@ impl WasmBuilder {
             free_locals_i64: Vec::with_capacity(8),
             local_count: 0,
             arg_local_initial_state: WasmLocal(0),
+
+            branch_hints: Vec::with_capacity(64),
         };
         b.init();
         b
@@ -166,6 +175,7 @@ impl WasmBuilder {
         self.set_import_table_size(2);
         self.set_import_count(0);
         self.instruction_body.clear();
+        self.branch_hints.clear();
         self.free_locals_i32.clear();
         self.free_locals_i64.clear();
         self.local_count = 0;
@@ -183,24 +193,7 @@ impl WasmBuilder {
         self.write_function_section();
         self.write_export_section();
 
-        // write code section preamble
-        self.output.push(op::SC_CODE);
-
-        let idx_code_section_size = self.output.len(); // we will write to this location later
-        self.output.push(0);
-        self.output.push(0); // write temp val for now using 4 bytes
-        self.output.push(0);
-        self.output.push(0);
-
-        self.output.push(1); // number of function bodies: just 1
-
-        // same as above but for body size of the function
-        let idx_fn_body_size = self.output.len();
-        self.output.push(0);
-        self.output.push(0);
-        self.output.push(0);
-        self.output.push(0);
-
+        let mut locals_decl: Vec<u8> = Vec::with_capacity(16);
         dbg_assert!(
             self.local_count as usize == self.free_locals_i32.len() + self.free_locals_i64.len(),
             "All locals should have been freed"
@@ -231,12 +224,36 @@ impl WasmBuilder {
             groups.push((local_type, 1));
         }
         dbg_assert!(groups.len() < 128);
-        self.output.push(groups.len().safe_to_u8());
+        locals_decl.push(groups.len().safe_to_u8());
         for (local_type, count) in groups {
             dbg_assert!(count < 128);
-            self.output.push(count);
-            self.output.push(local_type);
+            locals_decl.push(count);
+            locals_decl.push(local_type);
         }
+
+        if unsafe { BRANCH_HINTS } && !self.branch_hints.is_empty() {
+            self.write_branch_hint_section(locals_decl.len() as u32);
+        }
+
+        // write code section preamble
+        self.output.push(op::SC_CODE);
+
+        let idx_code_section_size = self.output.len(); // we will write to this location later
+        self.output.push(0);
+        self.output.push(0); // write temp val for now using 4 bytes
+        self.output.push(0);
+        self.output.push(0);
+
+        self.output.push(1); // number of function bodies: just 1
+
+        // same as above but for body size of the function
+        let idx_fn_body_size = self.output.len();
+        self.output.push(0);
+        self.output.push(0);
+        self.output.push(0);
+        self.output.push(0);
+
+        self.output.append(&mut locals_decl);
 
         self.output.append(&mut self.instruction_body);
 
@@ -251,6 +268,26 @@ impl WasmBuilder {
         write_fixed_leb32_at_idx(&mut self.output, idx_code_section_size, code_section_size);
 
         self.output.len()
+    }
+
+    /// Custom section metadata.code.branch_hint: one function (the last import + 1), offsets
+    /// relative to the start of its locals declaration. Must come before the code section.
+    fn write_branch_hint_section(&mut self, locals_decl_len: u32) {
+        const NAME: &[u8] = b"metadata.code.branch_hint";
+        let mut payload: Vec<u8> = Vec::with_capacity(16 + 4 * self.branch_hints.len());
+        write_leb_u32(&mut payload, NAME.len() as u32);
+        payload.extend(NAME);
+        write_leb_u32(&mut payload, 1); // functions
+        write_leb_u32(&mut payload, (self.import_count - 1) as u32); // index of the function
+        write_leb_u32(&mut payload, self.branch_hints.len() as u32);
+        for &(offset, value) in &self.branch_hints {
+            write_leb_u32(&mut payload, locals_decl_len + offset);
+            payload.push(1); // size of the hint
+            payload.push(value);
+        }
+        self.output.push(op::SC_CUSTOM);
+        write_leb_u32(&mut self.output, payload.len() as u32);
+        self.output.append(&mut payload);
     }
 
     pub fn write_type_section(&mut self) {
@@ -971,6 +1008,27 @@ impl WasmBuilder {
         self.instruction_body.push(op::OP_BR);
         self.write_label(label);
     }
+    fn hint(&mut self, likely: bool) {
+        let offset = self.instruction_body.len() as u32;
+        dbg_assert!(self.branch_hints.last().map_or(true, |&(o, _)| o < offset));
+        self.branch_hints.push((offset, likely as u8));
+    }
+    /// br_if whose condition is almost always true (the fast path of a TLB check)
+    pub fn br_if_likely(&mut self, label: Label) {
+        self.hint(true);
+        self.br_if(label);
+    }
+    /// br_if whose condition is almost always false (exits, faults)
+    pub fn br_if_unlikely(&mut self, label: Label) {
+        self.hint(false);
+        self.br_if(label);
+    }
+    /// if whose condition is almost always false
+    pub fn if_void_unlikely(&mut self) {
+        self.hint(false);
+        self.if_void();
+    }
+
     pub fn br_if(&mut self, label: Label) {
         self.instruction_body.push(op::OP_BRIF);
         self.write_label(label);

@@ -113,7 +113,7 @@ pub fn gen_page_switch_check(
         ctx.builder.block_end();
     }
     else {
-        ctx.builder.br_if(ctx.exit_label);
+        ctx.builder.br_if_unlikely(ctx.exit_label);
     }
 }
 
@@ -430,7 +430,7 @@ pub fn gen_readable_or_pagefault(ctx: &mut JitContext, address_local: &WasmLocal
         ctx.builder.block_end();
     }
     else {
-        ctx.builder.br_if(ctx.exit_with_fault_label);
+        ctx.builder.br_if_unlikely(ctx.exit_with_fault_label);
     }
 }
 
@@ -450,7 +450,7 @@ pub fn gen_writable_or_pagefault(ctx: &mut JitContext, address_local: &WasmLocal
         ctx.builder.block_end();
     }
     else {
-        ctx.builder.br_if(ctx.exit_with_fault_label);
+        ctx.builder.br_if_unlikely(ctx.exit_with_fault_label);
     }
 }
 
@@ -742,7 +742,7 @@ fn gen_safe_read(
     ctx.builder.const_i32(TLB_VALID as i32);
     ctx.builder.eq_i32();
 
-    ctx.builder.br_if(cont);
+    ctx.builder.br_if_likely(cont);
 
     if unsafe { JIT_BAIL } {
         gen_bail_to_interpreter(ctx, "report_safe_read_jit_slow", address_local, &entry_local);
@@ -788,7 +788,7 @@ fn gen_safe_read(
             ctx.builder.and_i32();
         }
 
-        ctx.builder.br_if(ctx.exit_with_fault_label);
+        ctx.builder.br_if_unlikely(ctx.exit_with_fault_label);
     }
 
     ctx.builder.block_end();
@@ -882,7 +882,7 @@ pub fn gen_get_phys_eip_plus_mem(ctx: &mut JitContext, address_local: &WasmLocal
     ctx.builder.const_i32(TLB_VALID as i32);
     ctx.builder.eq_i32();
 
-    ctx.builder.br_if(cont);
+    ctx.builder.br_if_likely(cont);
 
     if cfg!(feature = "profiler") {
         ctx.builder.get_local(&address_local);
@@ -907,7 +907,7 @@ pub fn gen_get_phys_eip_plus_mem(ctx: &mut JitContext, address_local: &WasmLocal
         ctx.builder.and_i32();
     }
 
-    ctx.builder.br_if(ctx.exit_with_fault_label);
+    ctx.builder.br_if_unlikely(ctx.exit_with_fault_label);
 
     ctx.builder.block_end();
 
@@ -958,7 +958,7 @@ fn gen_safe_write(
     ctx.builder.const_i32(TLB_VALID as i32);
     ctx.builder.eq_i32();
 
-    ctx.builder.br_if(cont);
+    ctx.builder.br_if_likely(cont);
 
     if unsafe { JIT_BAIL } {
         gen_bail_to_interpreter(ctx, "report_safe_write_jit_slow", address_local, &entry_local);
@@ -1019,7 +1019,7 @@ fn gen_safe_write(
             ctx.builder.and_i32();
         }
 
-        ctx.builder.br_if(ctx.exit_with_fault_label);
+        ctx.builder.br_if_unlikely(ctx.exit_with_fault_label);
     }
 
     ctx.builder.block_end();
@@ -1114,7 +1114,7 @@ pub fn gen_safe_read_write(
         Some(ctx.builder.tee_new_local())
     };
 
-    ctx.builder.br_if(cont);
+    ctx.builder.br_if_likely(cont);
 
     if unsafe { JIT_BAIL } {
         gen_bail_to_interpreter(ctx, "report_safe_read_write_jit_slow", address_local, &entry_local);
@@ -1165,7 +1165,7 @@ pub fn gen_safe_read_write(
             ctx.builder.and_i32();
         }
 
-        ctx.builder.br_if(ctx.exit_with_fault_label);
+        ctx.builder.br_if_unlikely(ctx.exit_with_fault_label);
     }
 
     ctx.builder.block_end();
@@ -1213,7 +1213,7 @@ pub fn gen_safe_read_write(
         ctx.builder.get_local(can_use_fast_path_local.as_ref().unwrap());
 
         ctx.builder.eqz_i32();
-        ctx.builder.if_void();
+        ctx.builder.if_void_unlikely();
         {
             ctx.builder.get_local(&address_local);
 
@@ -1525,7 +1525,7 @@ pub fn gen_task_switch_test(ctx: &mut JitContext) {
     ctx.builder.const_i32((regs::CR0_EM | regs::CR0_TS) as i32);
     ctx.builder.and_i32();
 
-    ctx.builder.if_void();
+    ctx.builder.if_void_unlikely();
     {
         gen_debug_track_jit_exit(ctx.builder, ctx.start_of_current_instruction);
         gen_fn1_const(
@@ -1547,7 +1547,7 @@ pub fn gen_task_switch_test_mmx(ctx: &mut JitContext) {
     ctx.builder.const_i32((regs::CR0_EM | regs::CR0_TS) as i32);
     ctx.builder.and_i32();
 
-    ctx.builder.if_void();
+    ctx.builder.if_void_unlikely();
     {
         gen_debug_track_jit_exit(ctx.builder, ctx.start_of_current_instruction);
         gen_fn1_const(

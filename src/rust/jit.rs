@@ -1450,7 +1450,7 @@ fn jit_generate_module(
             builder.block_end();
         }
         else {
-            builder.br_if(exit_label);
+            builder.br_if_unlikely(exit_label);
         }
     }
     let brtable_default = builder.block_void();
@@ -2179,7 +2179,7 @@ fn jit_generate_module(
                             ctx.builder.block_end();
                         }
                         else {
-                            ctx.builder.br_if(exit_label);
+                            ctx.builder.br_if_unlikely(exit_label);
                         }
                     }
                 }
@@ -2883,6 +2883,7 @@ pub unsafe fn set_jit_config(index: u32, value: u32) {
         5 => codegen::JIT_SIMD = value != 0,
         7 => JIT_COLD_BLOCKS = value != 0,
         8 => codegen::JIT_BAIL = value != 0,
+        13 => crate::wasmgen::wasm_builder::BRANCH_HINTS = value != 0,
         _ => dbg_assert!(false),
     }
 }
@@ -2898,6 +2899,7 @@ pub unsafe fn get_jit_config(index: u32) -> u32 {
         5 => codegen::JIT_SIMD as u32,
         7 => JIT_COLD_BLOCKS as u32,
         8 => codegen::JIT_BAIL as u32,
+        13 => crate::wasmgen::wasm_builder::BRANCH_HINTS as u32,
         _ => 0,
     }
 }

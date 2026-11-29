@@ -12,6 +12,7 @@ c!(WASM_VERSION, 0x1);
 c!(SC_TYPE, 1);
 c!(SC_IMPORT, 2);
 c!(SC_FUNCTION, 3);
+c!(SC_CUSTOM, 0);
 c!(SC_TABLE, 4);
 c!(SC_MEMORY, 5);
 c!(SC_GLOBAL, 6);
