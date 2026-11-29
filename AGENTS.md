@@ -714,3 +714,23 @@ Work in progress lives on `wip/*` and `codex/*` branches.
   kept: shipping modules per distribution and libc version does not scale (Joe). The
   same mechanism within one tab would only help later pods.
 
+
+## Tried on 2026-11-29 (not merged; code on branch `claude/project-thread-hhmdln`)
+
+- Wasm branch hints (`metadata.code.branch_hint`, Chrome 137, Safari 16, Firefox behind a
+  flag) in the JIT modules: the TLB fast path likely; fault exits, page and loop exits, the
+  slow path of read-modify-write and the task switch test unlikely (18k hints in the 59
+  kernel modules of an nginx start; `set_jit_config(13, 0)` on the branch). Same build off /
+  on, headless Chromium 158 (pod-bench `chromium`, no kernel modules, first pod / later
+  pods, medians): nginx 537 / 425 -> 547 / 421 ms (12 runs), glibc 2725 / 2664 -> 2709 /
+  2639 ms (12), goapp 971 / 764 -> 959 / 747 ms (6), cpu 3137 / 3053 -> 3130 / 3035 ms (6).
+  Node.js 22 with `--experimental-wasm-branch-hinting`: within 1-2 %. Noise: V8 already
+  lays out these branches well, and the checks are off the critical path (see above).
+- JSPI (`WebAssembly.Suspending`, in Chrome 137, Firefox 153, Safari 27) to suspend v86 on
+  a 9p read that only has a promise (Firefox and Safari have no read-only OPFS sync handle,
+  so tabernetes reads Blobs there). Not built: its gain is at most what the guest loses by
+  waiting idle for the answer, and that is nothing measurable. Node.js, first pod of a fresh
+  process, `READINTO=0` (async) / `READINTO=1` (sync), 6 x 3 rounds, medians: nginx 436 /
+  430 ms first, 382 / 388 ms later; glibc 2431 / 2440 and 2341 / 2372 ms; goapp 800 / 772
+  and 757 / 750 ms. With a slow read (a Blob in Firefox), a suspended wasm waits the same
+  time, while today the guest can run other processes meanwhile.
