@@ -14,4 +14,5 @@ pub mod modrm;
 pub mod pic;
 pub mod sse_instr;
 pub mod string;
+pub mod user;
 pub mod vga;

@@ -734,3 +734,68 @@ Work in progress lives on `wip/*` and `codex/*` branches.
   430 ms first, 382 / 388 ms later; glibc 2431 / 2440 and 2341 / 2372 ms; goapp 800 / 772
   and 757 / 750 ms. With a slow read (a Blob in Firefox), a suspended wasm waits the same
   time, while today the guest can run other processes meanwhile.
+
+## User-mode run (spike, 2026-12-24; branch `feat/project-thread-ak6d2e`)
+
+The CPU of v86 as the user-mode CPU of a kernel that is not a guest (the plan: a Linux
+compiled to wasm32 that shares the linear memory with v86.wasm; only user programs of
+linux/386 images are emulated). `src/rust/cpu/user.rs` has the API and the memory offsets;
+`tests/user` (`make user-test`) plays the kernel in JavaScript: v86.wasm without libv86.js
+and without devices, page tables, demand paging, tasks, a few Linux system calls, a
+freestanding C program and, with `BUSYBOX=`, the static busybox of Alpine x86.
+
+- `user_init()` once, then `user_set_cr3(pgd)`, registers at their offsets, `user_run(budget)`.
+  It returns at int 0x80 and sysenter (eip after the instruction), at every exception
+  (vector, error code, cr2; eip at the instruction; int3 and into after it), when the budget
+  of instructions is used up, and while the pending flag at 1552 is set. Nothing goes
+  through an IDT, a GDT in guest memory or a TSS, and CPL stays 3: far jumps, far calls,
+  far returns, iret and port I/O are #GP, other `int n` are #GP with the error code of a
+  DPL 0 gate, `syscall` (0F 05) is #UD as on a 32-bit Intel CPU.
+- All of it hangs on `USER_MODE` (1536), off by default: one load in
+  `call_interrupt_vector`, `lookup_segment_selector`, far jumps and returns, iret,
+  sysenter and the I/O permission check. The interpreter and the JIT are unchanged, so
+  the JIT works as it does for CPL 3 code of a guest.
+- Segments: flat, cs 0x73, ds/es/ss 0x7b like Linux. TLS: the kernel writes the descriptor
+  of set_thread_area into the table at 1568 (32 entries, not guest memory) and the program
+  loads gs itself, or the kernel writes the base at 756 (fs 752) and calls
+  `update_state_flags()`. No LDT (modify_ldt).
+- Task switch: 8 registers at 64, eip at 556, `get_eflags()` / `user_set_eflags()` (the
+  flags are lazy: five words at 96-124), selectors and bases, `user_fxsave(ptr)` /
+  `user_fxrstor(ptr)` (512 bytes in the linear memory, FXSAVE layout), `user_set_cr3`.
+- Page tables: v86 walks them in guest RAM and sets A and D like hardware. After a change,
+  `user_invlpg(addr)` or `user_flush_tlb()`; a fault drops the TLB entry of its address
+  itself. JIT modules belong to a physical page and v86 sees only the writes of its own
+  CPU: a kernel that writes to a page with code (a new program in a recycled page,
+  copy-on-write, read() into code) must call `jit_dirty_cache(start, end)` with physical
+  addresses. The test does all three ways (the guest writes its code, the kernel writes
+  it, the kernel maps another page).
+- `codegen_finalize` cannot finish inside the call (the JIT is locked): the test compiles
+  the new modules with `new WebAssembly.Module` when `user_run` returns. A kernel that
+  never returns to the event loop needs that synchronous compile, so a budget is also the
+  latency of new JIT code.
+- Memory: v86.wasm has its fixed pointers below 4096, data from 4096, bss (two tables of
+  4 MiB for the TLB, 4 MiB of page hotness, ...) and a stack of 1 MiB below 17.2 MiB (275
+  pages, the initial size), and allocates the rest (guest RAM too) with `memory.grow`
+  through dlmalloc, so it never touches memory that was there at the start or that
+  somebody else grew. `user_set_memory(ptr, size)` takes guest RAM at any page of the
+  linear memory instead of `allocate_memory`; the test puts it at 32 MiB. Linked with
+  `--import-memory` (one more linker argument in `CARGO_FLAGS_SAFE`, tried, not in the
+  Makefile) v86.wasm imports `env.memory` (at least 275 pages) instead of exporting its
+  own, and the test passes with a memory that the embedder made. JIT modules import the
+  memory as `e.m` and have the address of guest RAM (`mem8`) and of statics as constants.
+  What a kernel module has to respect: the first 17.2 MiB are v86 (link the kernel above,
+  or move v86 with `--global-base`; the pointers below 4096 are absolute), physical
+  0xA0000-0xBFFFF is the VGA hole of v86 (`in_mapped_range`: reserve it or change that
+  function), and both modules need their own stack pointer and allocator.
+- Measured in Node.js 22 on a noisy machine (`tests/user/run.mjs`, medians of 5, the same
+  `prog.c` as a pod of tabernetes v1.28.0 in full-system v86 of the same build): a loop
+  with memory accesses 1.4-1.6G instructions/s (full system 1.3G; interpreter 65-125M);
+  getpid through int 0x80, user -> handler in JavaScript -> user: 110 ns from `user_run`
+  to `user_run`, 250 ns with the toy kernel around it; in full-system v86 1470 ns and 172
+  guest instructions. busybox sha256sum of 8 MiB: 707M instructions in 2.1 s; `echo`
+  9365 instructions, 10 system calls, 40 page faults.
+- Not there: the vdso convention of sysenter (Linux returns to its landing pad; glibc and
+  musl use int 0x80 without AT_SYSINFO), signals (the kernel builds the frame itself;
+  FXSAVE is the format), the trap flag for ptrace single-step, x87 exceptions as #MF
+  (v86 never raises them), NX (non-PAE page tables have none), segment limits, threads
+  on several cores (one CPU state per instance of v86.wasm).

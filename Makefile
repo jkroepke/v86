@@ -361,6 +361,10 @@ devices-test: build/v86-debug.wasm
 	./tests/devices/wisp_network.js
 	./tests/devices/virtio_balloon.js
 
+# the CPU alone as the user-mode CPU of a kernel outside the guest (src/rust/cpu/user.rs)
+user-test: build/v86.wasm
+	node tests/user/run.mjs
+
 rust-test: $(RUST_FILES)
 	env RUSTFLAGS="-D warnings" RUST_BACKTRACE=full RUST_TEST_THREADS=1 cargo test -- --nocapture
 	./tests/rust/verify-wasmgen-dummy-output.js
