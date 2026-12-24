@@ -9,6 +9,7 @@ use crate::cpu::misc_instr::{
     push16, push32,
 };
 use crate::cpu::modrm::{resolve_modrm16, resolve_modrm32};
+use crate::cpu::user;
 use crate::cpu::{apic, ioapic, pic};
 use crate::dbg::dbg_trace;
 use crate::gen;
@@ -535,6 +536,10 @@ pub unsafe fn iret16() { iret(true); }
 pub unsafe fn iret32() { iret(false); }
 
 pub unsafe fn iret(is_16: bool) {
+    if user::on() {
+        trigger_gp(0);
+        return;
+    }
     gueststat::inc(G::IRET);
     if vm86_mode() && getiopl() < 3 {
         // vm86 mode, iopl != 3
@@ -830,6 +835,10 @@ pub unsafe fn call_interrupt_vector(
     error_code: Option<i32>,
 ) {
     gueststat::interrupt(interrupt_nr, is_software_int, *cpl, read_reg32(EAX));
+    if user::on() {
+        user::interrupt(interrupt_nr, is_software_int, error_code);
+        return;
+    }
     if *protected_mode {
         if vm86_mode() && *cr.offset(4) & CR4_VME != 0 {
             panic!("Unimplemented: VME");
@@ -1155,6 +1164,11 @@ pub unsafe fn call_interrupt_vector(
 }
 
 pub unsafe fn far_jump(eip: i32, selector: i32, is_call: bool, is_osize_32: bool) {
+    if user::on() {
+        // no far transfers in user mode: nothing may reach another privilege level
+        trigger_gp(selector & !3);
+        return;
+    }
     dbg_assert!(selector < 0x10000 && selector >= 0);
 
     if !*protected_mode || vm86_mode() {
@@ -1534,6 +1548,10 @@ pub unsafe fn far_jump(eip: i32, selector: i32, is_call: bool, is_osize_32: bool
 }
 
 pub unsafe fn far_return(eip: i32, selector: i32, stack_adjust: i32, is_osize_32: bool) {
+    if user::on() {
+        trigger_gp(selector & !3);
+        return;
+    }
     dbg_assert!(selector < 0x10000 && selector >= 0);
 
     if !*protected_mode {
@@ -2764,6 +2782,14 @@ pub unsafe fn lookup_segment_selector(
         return Ok(Err(SelectorNullOrInvalid::IsNull));
     }
 
+    if user::on() {
+        // the table of user mode is not in guest memory
+        return Ok(match user::descriptor(selector) {
+            Some(raw) => Ok((SegmentDescriptor::of_u64(raw), 0)),
+            None => Err(SelectorNullOrInvalid::OutsideOfTableLimit),
+        });
+    }
+
     let (table_offset, table_limit) = if selector.is_gdt() {
         (*gdtr_offset as u32, *gdtr_size as u32)
     }
@@ -2902,7 +2928,7 @@ pub unsafe fn switch_seg(reg: i32, selector_raw: i32) -> bool {
         }
     }
 
-    if !descriptor.accessed() {
+    if !descriptor.accessed() && !user::on() {
         descriptor = descriptor.set_accessed();
 
         memory::write8(
@@ -3139,6 +3165,11 @@ pub unsafe fn update_cs_size(new_size: bool) {
 #[inline(never)]
 pub unsafe fn test_privileges_for_io(port: i32, size: i32) -> bool {
     if *protected_mode && (*cpl > getiopl() as u8 || (*flags & FLAG_VM != 0)) {
+        if user::on() {
+            // no TSS, no I/O bitmap
+            trigger_gp(0);
+            return false;
+        }
         if !*tss_size_32 {
             dbg_log!("#GP for port io, 16-bit TSS  port={:x} size={}", port, size);
             trigger_gp(0);

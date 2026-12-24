@@ -1364,6 +1364,10 @@ pub unsafe fn instr_0F33() {
 #[no_mangle]
 pub unsafe fn instr_0F34() {
     // sysenter
+    if crate::cpu::user::on() {
+        crate::cpu::user::sysenter();
+        return;
+    }
     let seg = *sysenter_cs & 0xFFFC;
     if !*protected_mode || seg == 0 {
         trigger_gp(0);
