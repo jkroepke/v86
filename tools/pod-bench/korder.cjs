@@ -22,7 +22,15 @@ if (!mapFile || !files.length) {
   console.error("usage: node korder.cjs System.map gstat.json... > order.txt");
   process.exit(2);
 }
-const syms = fs.readFileSync(mapFile, "utf8").split("\n").map((l) => l.split(" "))
+const lines = fs.readFileSync(mapFile, "utf8").split("\n").map((l) => l.split(" "));
+// Only .text is ordered: the entry code and .noinstr.text are output sections of their own, so
+// lld cannot move their functions, and a name of them first in the file fails the check of the
+// Dockerfile of tabernetes.
+const mark = Object.fromEntries(lines.filter((p) => p.length === 3).map((p) => [p[2], parseInt(p[0], 16)]));
+const outside = [["__entry_text_start", "__entry_text_end"], ["__noinstr_text_start", "__noinstr_text_end"]]
+  .filter(([a, b]) => a in mark && b in mark).map(([a, b]) => [mark[a], mark[b]]);
+const inText = (addr) => !outside.some(([a, b]) => addr >= a && addr < b) && !(addr >= (mark._etext ?? Infinity));
+const syms = lines
   .filter((p) => p.length === 3 && /[tTwW]/.test(p[1])).map((p) => [parseInt(p[0], 16), p[2]])
   .sort((a, b) => a[0] - b[0]);
 const find = (addr) => {
@@ -69,6 +77,7 @@ const seen = new Set();
 for (const c of [...new Set(cluster.values())].sort((a, b) => b.heat / b.size - a.heat / a.size)) {
   for (const k of c.fns) {
     const name = syms[k][1];
+    if (!inText(syms[k][0])) continue;
     if (!seen.has(name)) { seen.add(name); console.log(name); }
   }
 }
