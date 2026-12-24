@@ -1,6 +1,6 @@
 {
   "name": "v86",
-  "version": "0.5.5128-fork.473c1bef6ef4",
+  "version": "0.5.5129-fork.4e59db027693",
   "license": "BSD-2-Clause",
   "description": "x86 PC emulator and x86-to-wasm JIT, running in the browser",
   "homepage": "https://copy.sh/v86/",
