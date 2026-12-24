@@ -214,6 +214,14 @@ build/v86.wasm: $(RUST_FILES) build/softfloat.o build/zstddeclib.o Cargo.toml
 	-$(WASM_OPT) && wasm-opt -O2 --strip-debug build/v86.wasm -o build/v86.wasm
 	BLOCK_SIZE=K ls -l build/v86.wasm
 
+# For an embedder that shares its memory with v86 (a kernel in wasm that runs
+# user code with user_run): v86 imports env.memory instead of exporting its own.
+build/v86-user.wasm: $(RUST_FILES) build/softfloat.o build/zstddeclib.o Cargo.toml
+	mkdir -p build/
+	cargo rustc --release $(CARGO_FLAGS) -C link-args="--import-memory"
+	cp build/wasm32-unknown-unknown/release/v86.wasm build/v86-user.wasm
+	BLOCK_SIZE=K ls -l build/v86-user.wasm
+
 build/v86-debug.wasm: $(RUST_FILES) build/softfloat.o build/zstddeclib.o Cargo.toml
 	mkdir -p build/
 	-BLOCK_SIZE=K ls -l build/v86-debug.wasm
