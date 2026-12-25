@@ -493,6 +493,12 @@ connections into the guest with `network_adapter.connect(port)`. `net` of
   nginx) 17-21 -> 59-72 MB/s, an upload over `kubectl exec -i` 0.6 -> 5 MB/s.
 - A new connection with one short exchange is ~5 ms, nearly all of it the fork
   and exec of the server process in the guest (0.6M instructions).
+- `connect()` takes its source ports one after the other (2026-12-25). They
+  were random, and the guest keeps a closed connection in TIME_WAIT for 60 s:
+  after ~150 connections in a minute one hit such a port, Linux answered the
+  SYN with an ACK, and the connection hung for good. An ACK in SYN_SENT now
+  resets the old connection and sends the SYN again (RFC 9293, 3.10.7.3).
+  `tests/devices/tcp_connect.js`.
 - Hooks for an embedder that routes the traffic of the guest itself
   (tabernetes: pod to pod, Services, cluster DNS), all off unless set on the
   adapter: `claim_tcp(conn, packet)` takes a connection that the guest opens

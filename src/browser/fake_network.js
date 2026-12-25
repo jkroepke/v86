@@ -1078,10 +1078,16 @@ export function fake_tcp_connect(dport, adapter, src_ip)
     src_ip = src_ip || adapter.router_ip;
     const vm_ip_str = adapter.vm_ip.join(".");
     const router_ip_str = src_ip.join(".");
-    const sport_0 = (Math.random() * TCP_DYNAMIC_PORT_RANGE) | 0;
+    // One port after the other: the guest keeps a closed connection in
+    // TIME_WAIT for a minute, and random ports hit one of them after ~150
+    // connections.
+    if(adapter.tcp_next_port === undefined) {
+        adapter.tcp_next_port = (Math.random() * TCP_DYNAMIC_PORT_RANGE) | 0;
+    }
     let sport, tuple, sport_i = 0;
     do {
-        sport = TCP_DYNAMIC_PORT_START + ((sport_0 + sport_i) % TCP_DYNAMIC_PORT_RANGE);
+        sport = TCP_DYNAMIC_PORT_START + adapter.tcp_next_port;
+        adapter.tcp_next_port = (adapter.tcp_next_port + 1) % TCP_DYNAMIC_PORT_RANGE;
         tuple = `${vm_ip_str}:${dport}:${router_ip_str}:${sport}`;
     } while(++sport_i < TCP_DYNAMIC_PORT_RANGE && adapter.tcp_conn[tuple]);
     if(adapter.tcp_conn[tuple]) {
@@ -1123,6 +1129,8 @@ export function TCPConnection(adapter)
     this.net = adapter; // The adapter is stored here
     this.send_buffer = new GrowableRingbuffer(2048, 0);
     this.send_chunk_buf = new Uint8Array(TCP_PAYLOAD_SIZE);
+    // the SYN went out a second time (see process)
+    this.syn_repeated = false;
     // bytes of send_buffer sent and not acknowledged yet (they start at seq)
     this.in_flight = 0;
     // the receive window of the guest (no window scaling is negotiated)
@@ -1293,6 +1301,27 @@ TCPConnection.prototype.process = function(packet) {
         }
         if(packet.tcp_data.length) {
             dbg_log(`TCP[${this.tuple}]: WARNING: ${packet.tcp_data.length} bytes of unexpected SYN packet payload dropped`, LOG_FETCH);
+        }
+        return;
+    }
+
+    if(this.state === TCP_STATE_SYN_SENT || this.state === TCP_STATE_SYN_PROBE) {
+        // Not an answer to our SYN: the guest still has an old connection on
+        // this port (TIME_WAIT). Reset that one and ask again (RFC 9293,
+        // 3.10.7.3), else nobody ever answers.
+        if(packet.tcp.ack && !this.syn_repeated) {
+            this.syn_repeated = true;
+            const reply = this.ipv4_reply();
+            reply.tcp = {
+                sport: this.sport,
+                dport: this.dport,
+                seq: packet.tcp.ackn,
+                ackn: 0,
+                winsize: 0,
+                rst: true
+            };
+            this.net.receive(make_packet(this.net.eth_encoder_buf, reply));
+            this.connect();
         }
         return;
     }
